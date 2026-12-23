@@ -1595,7 +1595,7 @@
       </div>
     </div>
 
-    <div class="stat-note" style="margin-top:14px;">Built live from Survey Data — available restaurants only. Cloud = every named software other than the Offline ones (same definition as Competitive Positioning). Click a city card in Outlet Matrix below to switch both panels to that city.</div>
+    <div class="stat-note" style="margin-top:14px;">Built live from Survey Data — available restaurants only. Cloud = Petpooja plus the most-reported named cloud products (the ones listed one by one in Billing System Usage); Other Local Software = every other named software. Cloud + Other Local Software always equals Petpooja + Cloud Competition in Competitive Positioning. Click a city card in Outlet Matrix below to switch both panels to that city.</div>
   </div>
 
   <div class="err-banner" id="errBanner"></div>
@@ -1614,7 +1614,7 @@
       </div>
     </div>
   </div>
-  <div class="stat-note" style="margin:14px 0 22px;">Available / Not Available percentages are relative to Completed surveys. Total Live Outlets in Market = New Restaurant Leads + Available Restaurants — the combined pool of confirmed, live-billing-relevant outlets across both sheets.</div>
+  <div class="stat-note" style="margin:14px 0 22px;">Available / Not Available percentages are relative to Completed surveys. Total Live Outlets in Market = New Restaurant Leads + Available Restaurants — the combined pool of confirmed, live-billing-relevant outlets across both sheets.<span id="outsideNote"></span></div>
 
   <!-- VISIT TREND -->
   <div class="section-head">
@@ -1979,11 +1979,21 @@ function countBy(rows, key, normalize){
 // bucketing them into a "None recorded" category. Used for software-usage views
 // where an unrecorded answer isn't a real competitor/product signal worth charting.
 function countByExcludeBlank(rows, key){
-  const map = {};
+  // Spelling variants that differ only in capital letters or spacing are one answer: counted together and
+  // shown under the spelling people typed most often.
+  const byKey = {};
   rows.forEach(r => {
-    const v = (r[key] || '').toString().trim();
+    const v = (r[key] || '').toString().trim().replace(/\s+/g, ' ');
     if(!v || v === '-') return;
-    map[v] = (map[v] || 0) + 1;
+    const k = v.toLowerCase();
+    const e = byKey[k] || (byKey[k] = { total: 0, spell: {} });
+    e.total++; e.spell[v] = (e.spell[v] || 0) + 1;
+  });
+  const map = {};
+  Object.keys(byKey).forEach(k => {
+    const e = byKey[k];
+    const best = Object.keys(e.spell).sort((a,b) => e.spell[b]-e.spell[a] || (a<b?-1:1))[0];
+    map[best] = e.total;
   });
   return map;
 }
@@ -2007,7 +2017,7 @@ const CITY_GROUPS = {
   'pune':'Pune', 'pimpri chinchwad':'Pune', 'pimpri-chinchwad':'Pune',
   // Delhi NCR
   'new delhi':'Delhi NCR', 'delhi':'Delhi NCR', 'noida':'Delhi NCR', 'ghaziabad':'Delhi NCR',
-  'faridabad':'Delhi NCR', 'greater noida':'Delhi NCR',
+  'faridabad':'Delhi NCR', 'greater noida':'Delhi NCR', 'gurgaon':'Delhi NCR', 'gurugram':'Delhi NCR', 'modinagar':'Delhi NCR',
   // Kolkata metro
   'kolkata':'Kolkata', 'howrah':'Kolkata', 'north 24 parganas':'Kolkata', 'bhatpara':'Kolkata',
   // Hyderabad metro
@@ -2067,6 +2077,7 @@ const TOTAL_OUTLETS = {
 // business's own reporting: Petpooja itself, offline/manual alternatives,
 // other cloud POS competitors, and no answer given.
 const OFFLINE_SOFTWARE = new Set(['manual billing (pen paper)','menson','prime','aryan softwares','my bill book']);
+const OFFLINE_FAMILY = /^(manual billing|menson|aryan|prime$|my ?bill ?book)/;     // spelling variants of the offline tools (same rule as the Billing panels)
 const NOT_ANSWERED_SOFTWARE = new Set(['-','not ready to share details','not use any billing software',
   'there is no software available','they do no use any software for billing','']);
 
@@ -2080,7 +2091,7 @@ function _classifySoftwareRaw(v){
   const s = (v || '').toString().trim().toLowerCase();
   if(s === 'petpooja') return 'petpooja';
   if(NOT_ANSWERED_SOFTWARE.has(s)) return 'notAnswered';
-  if(OFFLINE_SOFTWARE.has(s)) return 'manualOffline';
+  if(OFFLINE_SOFTWARE.has(s) || OFFLINE_FAMILY.test(s.replace(/\s+/g, ' '))) return 'manualOffline';
   return 'cloudCompetition';
 }
 
@@ -2281,16 +2292,18 @@ function renderCompetitive(survey){
   // threat sit — same "What this means" pattern used elsewhere on the page.
   let bestCity = null, bestPct = -1, worstCity = null, worstPct = 101;
   let oppCity = null, oppPct = -1, threatCity = null, threatPct = -1;
+  let bestX = -1, worstX = 2, oppX = -1, threatX = -1;     // exact shares, used only to decide ties between equal rounded %
   CITY_ORDER.forEach(c => {
     const avail = data[c].available;
     if(!avail) return; // skip cities with no Available count — no meaningful % there
     const pPct = pct(data[c].petpooja, avail);
-    if(pPct > bestPct){ bestPct = pPct; bestCity = c; }
-    if(pPct < worstPct){ worstPct = pPct; worstCity = c; }
+    const pX = data[c].petpooja/avail, mX = data[c].manualOffline/avail, cX = data[c].cloudCompetition/avail;
+    if(pX > bestX){ bestX = pX; bestPct = pPct; bestCity = c; }
+    if(pX < worstX){ worstX = pX; worstPct = pPct; worstCity = c; }
     const mPct = pct(data[c].manualOffline, avail);
-    if(mPct > oppPct){ oppPct = mPct; oppCity = c; }
+    if(mX > oppX){ oppX = mX; oppPct = mPct; oppCity = c; }
     const cPct = pct(data[c].cloudCompetition, avail);
-    if(cPct > threatPct){ threatPct = cPct; threatCity = c; }
+    if(cX > threatX){ threatX = cX; threatPct = cPct; threatCity = c; }
   });
   if(bestCity){
     const overallPct = pct(grand.petpooja, grand.available||1);
@@ -2298,8 +2311,8 @@ function renderCompetitive(survey){
     const overallThreatPct = pct(grand.cloudCompetition, grand.available||1);
     const ranked = CITY_ORDER
       .filter(c => data[c].available > 0)
-      .map(c => ({ name: c, sortVal: pct(data[c].petpooja, data[c].available) }))
-      .sort((a,b) => b.sortVal - a.sortVal)
+      .map(c => ({ name: c, sortVal: pct(data[c].petpooja, data[c].available), exact: data[c].petpooja/data[c].available }))
+      .sort((a,b) => b.exact - a.exact)
       .map(r => ({ name: r.name, value: r.sortVal+'%', color: '#1E6B67' }));
     renderInsightBlock('competitiveInsight', overallPct+'%',
       `of available restaurants already use Petpooja`,
@@ -2418,8 +2431,14 @@ function softwareLabel(raw){
 function _softwareLabelRaw(raw){
   const key = raw.toLowerCase().replace(/\s+/g, ' ').trim();
   for(const [re, label] of SOFTWARE_ALIASES){ if(re.test(key)) return label; }
-  return raw.replace(/\s+/g, ' ').trim();
+  // Names that differ only in capitals/spacing are one product: the first spelling met is the label for all of them.
+  const tidy = raw.replace(/\s+/g, ' ').trim();
+  const known = _SPELLING.get(key);
+  if(known) return known;
+  _SPELLING.set(key, tidy);
+  return tidy;
 }
+const _SPELLING = new Map();
 
 // Row-level index behind the click-through drill-down: every available
 // restaurant with the software bucket it landed in (see buildBillingRowsFromSurvey).
@@ -3436,8 +3455,8 @@ function buildTicker(survey, rest){
   });
 }
 
-function renderSurveySection(survey){
-  document.getElementById('surveyCount').textContent = fmt(survey.length) + ' records';
+function renderSurveySection(survey, allRecords){
+  document.getElementById('surveyCount').textContent = fmt(allRecords === undefined ? survey.length : allRecords) + ' records';
 
   const availYes = survey.filter(r => isYes(r['Res Available'])).length;
   const availNo = survey.filter(r => isNo(r['Res Available'])).length;
@@ -3564,9 +3583,10 @@ function decodePayload(p){
     return out;
   };
   const region = unpack('region'), avail = unpack('avail'), zom = unpack('zom'), swg = unpack('swg'), sw = unpack('sw'), date = unpack('date');
+  const rowNos = p.rowNos ? (() => { const w = p.rowNos.w, str = p.rowNos.s, out = new Array(n); for(let i = 0; i < n; i++) out[i] = parseInt(str.slice(i * w, i * w + w), 36); return out; })() : null;   // sheet row of each kept row (sent when some rows were ignored)
   const survey = new Array(n);
   for(let i = 0; i < n; i++){
-    survey[i] = { 'Region': region[i], 'Res Available': avail[i], 'Zomato Live': zom[i], 'Swiggy Live': swg[i], 'Ex Software': sw[i], 'Date': date[i], __i: i };
+    survey[i] = { 'Region': region[i], 'Res Available': avail[i], 'Zomato Live': zom[i], 'Swiggy Live': swg[i], 'Ex Software': sw[i], 'Date': date[i], __i: i, __row: rowNos ? rowNos[i] : i + 2 };
   }
   const rest = p.rest.rows.map(row => { const o = {}; p.rest.cols.forEach((c, j) => { o[c] = row[j]; }); return o; });
   return { survey, rest, companies: p.companies || [], dateOrder: p.dateOrder || 'DMY' };
@@ -3741,7 +3761,7 @@ function srchDaysAgo(day){
 }
 const srchStatusOf = r => isYes(r['Res Available']) ? 'yes' : isNo(r['Res Available']) ? 'no' : 'other';
 const srchSwText = r => { const raw = String(r['Ex Software'] == null ? '' : r['Ex Software']).trim(); return classifySoftware(raw) === 'notAnswered' ? (raw && raw !== '-' ? raw : 'Not answered') : softwareLabel(raw); };
-const srchSheetRow = i => (COMPANY.toUpperCase() === 'ALL') ? i + 2 : null;      // sheet row = position + 2 (row 1 is the header); only exact for the all-companies view
+const srchSheetRow = i => { const r = CURRENT_SURVEY[i]; return (r && r.__row) ? r.__row : ((COMPANY.toUpperCase() === 'ALL') ? i + 2 : null); };      // the sheet row the server recorded for this survey (position + 2 only as a fallback)
 
 // ---------------------------------------------------------------- the index (built once per data copy)
 function srchIndexInit(){
@@ -4380,6 +4400,10 @@ function renderDataStatus(){
     const age = Date.now() - new Date(P.generatedAt).getTime();
     add('Data was built by the server at', `${esc(_fwhen(P.generatedAt))} (${esc(humanAge(age))} ago)`, age > 30 * 60000);
     add('Survey rows in this copy', fmt(P.n));
+    if(P.cleaning){
+      const c = P.cleaning, ign = (c.repeatsIgnored || 0) + (c.blankIgnored || 0);
+      add('Rows in the sheet tab', `${fmt(c.rowsInSheet)} read · ${fmt(P.n)} counted${ign ? ` · <b>${fmt(ign)} ignored</b> (${fmt(c.repeatsIgnored || 0)} exact repeats of an earlier row, ${fmt(c.blankIgnored || 0)} empty rows)` : ' · none ignored'}`, ign > 0);
+    }
     add('Latest survey date in the data', DATE_DIAG && DATE_DIAG.latest ? esc(_fdate(DATE_DIAG.latest)) : '—');
     add('Sheet was read as', P.readAs === 'csv' ? 'the sheet’s own text (exact)' : P.readAs === 'gviz' ? 'Google’s query API (typed dates can be missing)' : esc(P.readAs || '—'), P.readAs === 'gviz');
     if(P.timing) add('Time the server needed', `${(P.timing.surveyMs / 1000).toFixed(1)} s to read the survey tab · ${(P.timing.totalMs / 1000).toFixed(1)} s in total`);
@@ -4435,20 +4459,42 @@ function stopLoadTicker(){ if(LOAD_TICK){ clearInterval(LOAD_TICK); LOAD_TICK = 
 
 // Paint the page in stages so the top of the dashboard appears first, while the
 // heavier sections are still being worked out underneath.
+// The dashboard's numbers describe the seven target cities (the same rule as the Summary tab in the sheet), so that every city row
+// adds up to its Total. A survey or lead from anywhere else (Coimbatore, a blank city ...) is not hidden: it is counted and named in
+// a note under the Survey Progress card, and the search still finds every restaurant.
+const _inMarket = v => CITY_ORDER.indexOf(normalizeCity(v)) !== -1;
+function outsideSummary(survey, surveyM, rest, restM){
+  const label = v => { const t = (v == null ? '' : String(v)).trim(); return t || 'city not filled in'; };
+  const tally = (rows, col) => { const m = {}; rows.forEach(r => { if(!_inMarket(r[col])){ const k = label(r[col]); m[k] = (m[k] || 0) + 1; } }); return Object.entries(m).sort((a, b) => b[1] - a[1]); };
+  const outS = survey.length - surveyM.length, outR = rest.length - restM.length;
+  return { surveys: outS, available: survey.filter(r => !_inMarket(r['Region']) && isYes(r['Res Available'])).length, surveyCities: tally(survey, 'Region'),
+           leads: outR, leadCities: tally(rest, 'City') };
+}
+function renderOutsideNote(o){
+  const el = document.getElementById('outsideNote');
+  if(!el) return;
+  const list = arr => arr.slice(0, 4).map(([c, n]) => `${esc(c)} ${fmt(n)}`).join(', ') + (arr.length > 4 ? `, and ${arr.length - 4} more` : '');
+  const parts = [];
+  if(o.surveys) parts.push(`${fmt(o.surveys)} survey${o.surveys === 1 ? '' : 's'} (${fmt(o.available)} available) from outside these cities — ${list(o.surveyCities)}`);
+  if(o.leads) parts.push(`${fmt(o.leads)} new lead${o.leads === 1 ? '' : 's'} from outside these cities — ${list(o.leadCities)}`);
+  el.innerHTML = parts.length ? ` <strong>Counted separately, not in the numbers above:</strong> ${parts.join('; ')}. They can still be found with Search restaurants.` : '';
+}
 async function renderAll(survey, rest){
-  CURRENT_SURVEY = survey; srchDataChanged();                 // the search always covers the survey now on screen
-  buildKpis(survey, rest);
+  CURRENT_SURVEY = survey; srchDataChanged();                 // the search always covers every survey row now on screen
+  const surveyM = survey.filter(r => _inMarket(r['Region'])), restM = rest.filter(r => _inMarket(r['City']));
+  renderOutsideNote(outsideSummary(survey, surveyM, rest, restM));
+  buildKpis(surveyM, restM);
   renderDataThrough(survey, rest);
-  buildTicker(survey, rest);
-  renderOutletMatrix(survey, rest);
+  buildTicker(surveyM, restM);
+  renderOutletMatrix(surveyM, restM);
   await _tick();
-  renderCompetitive(survey);
-  renderSurveySection(survey);
+  renderCompetitive(surveyM);
+  renderSurveySection(surveyM, survey.length);
   renderRestaurantSection(rest);
   await _tick();
-  renderQuickAccess(survey);
+  renderQuickAccess(surveyM);
   await _tick();
-  renderTrend(survey);
+  renderTrend(surveyM);
 }
 
 function setStatus(kind, msg){
