@@ -36,6 +36,8 @@ const GIDS = { survey: '0', restaurant: '1417791305' };
 const SURVEY_COLS = ['Date', 'Employee Name', 'Res Available', 'Swiggy Live', 'Zomato Live', 'Ex Software', 'Region', 'Res Name'];
 const REST_COLS   = ['Date', 'Employee Name', 'Live On Swiggy', 'Live On Zomato', 'Existing Software Final', 'Outlet Type', 'City', 'State'];
 
+// Read ONLY to recognise rows that are exact copies of each other (the same visit pasted or imported twice). Never sent to the browser.
+const DEDUPE_COLS = ['RID/Zomato ID', 'Employee ID'];
 const KNOWN_COMPANIES = ['Petpooja', 'PAMAC', 'WPP'];   // keep in step with the dashboard
 const TAB_NAMES = { survey: ['Survey Data'], restaurant: ['New Restaurant Data', 'New Restaurant'] };
 const SURVEY_REQUIRED = ['Res Available', 'Region', 'Ex Software', 'Date'];           // a real survey tab has (nearly) all of these
@@ -48,6 +50,7 @@ const ALIASES = {
   'existing software': 'Ex Software', 'ex-software': 'Ex Software', 'existing billing software': 'Ex Software',
   'city': 'Region',
   'restaurant name': 'Res Name', 'employee': 'Employee Name', 'surveyor name': 'Employee Name',
+  'rid': 'RID/Zomato ID', 'zomato id': 'RID/Zomato ID', 'rid/zomato': 'RID/Zomato ID', 'employee id': 'Employee ID', 'emp id': 'Employee ID',
 };
 const NAMES_CHUNK = 40000;                              // restaurant names per response
 const ADDR_CHUNK = 10000;                               // addresses are longer than names, so fewer per response
@@ -118,13 +121,13 @@ async function gviz(target, query){
 // Ask Google for ONLY the columns we use (a fraction of the sheet's width). If that
 // optimisation fails for any reason, fall back to downloading the whole tab.
 async function fetchTable(target, wanted, aliases){
-  const labelsOf = t => canonLabels(t.cols.map(c => (c.label || c.id || '').trim()), wanted, aliases);
+  const labelsOf = t => canonLabels(t.cols.map(c => (c.label || c.id || '').trim()), wanted === SURVEY_COLS ? wanted.concat(DEDUPE_COLS) : wanted, aliases);
   try{
     const head = await gviz(target, 'select * limit 1');
     const canon = labelsOf(head);
     const idByLabel = {};
     head.cols.forEach((c, i) => { const l = canon[i]; if(l && !(l in idByLabel)) idByLabel[l] = c.id; });
-    const extra = wanted === SURVEY_COLS ? canon.filter(l => (isDateLike(l) || isAddressLike(l)) && !wanted.includes(l)) : [];
+    const extra = wanted === SURVEY_COLS ? canon.filter(l => (isDateLike(l) || isAddressLike(l) || DEDUPE_COLS.includes(l)) && !wanted.includes(l)) : [];
     const ids = wanted.concat(extra).map(l => idByLabel[l]).filter(Boolean);
     if(ids.length && ids.length < head.cols.length) return { table: await gviz(target, 'select ' + ids.join(',')), labels: canon };
   }catch(e){ /* fall through to the plain download */ }
@@ -164,8 +167,8 @@ const findTab = (tabs, names) => { for(const n of names){ const t = tabs.find(x 
 
 function tableToObjects(table, keep, aliases){
   const keepSet = new Set(keep);
-  const dateLikeKeep = l => keepSet.has(l) || (keep === SURVEY_COLS && (isDateLike(l) || isAddressLike(l)));
-  const cols = canonLabels(table.cols.map(c => (c.label || c.id || '').trim()), keep, aliases);
+  const dateLikeKeep = l => keepSet.has(l) || (keep === SURVEY_COLS && (isDateLike(l) || isAddressLike(l) || DEDUPE_COLS.includes(l)));
+  const cols = canonLabels(table.cols.map(c => (c.label || c.id || '').trim()), keep === SURVEY_COLS ? keep.concat(DEDUPE_COLS) : keep, aliases);
   return (table.rows || []).map(row => {
     const obj = {};
     (row.c || []).forEach((cell, i) => {
@@ -184,7 +187,7 @@ function tableToObjects(table, keep, aliases){
 
 // ----------------------------------------------------------------------------- date-like columns
 const DATE_LIKE = /date|time|stamp|created|submitted|visit|day/i;
-const NOT_A_VISIT_DATE = /birth|dob|expir|due|valid|renew|anniversar|opening|open ?time|close ?time|timing|hours?\b|duration/i;
+const NOT_A_VISIT_DATE = /birth|dob|expir|due|valid|renew|anniversar|opening|open ?time|close ?time|timing|hours?\b|duration|url|link|image|photo|audio|card/i;
 const isDateLike = label => DATE_LIKE.test(label) && !NOT_A_VISIT_DATE.test(label);
 
 // The restaurant's address column ("Res Address", "Res Area" ...). Owner / employee / e-mail addresses are never used.
@@ -244,8 +247,8 @@ function parseCsv(text, wanted){
 function csvToRows(text){
   const bom = text.charCodeAt(0) === 0xFEFF ? 1 : 0;
   let nl = text.indexOf('\n', bom); if(nl === -1) nl = text.length;
-  const labels = canonLabels(parseCsv(text.slice(bom, nl).replace(/\r$/, ''), null)[0].map(s => (s || '').trim()), SURVEY_COLS, ALIASES);
-  const seen = new Set(), wanted = labels.map(l => { if(!l || seen.has(l) || !(SURVEY_COLS.includes(l) || isDateLike(l) || isAddressLike(l))) return false; seen.add(l); return true; });
+  const labels = canonLabels(parseCsv(text.slice(bom, nl).replace(/\r$/, ''), null)[0].map(s => (s || '').trim()), SURVEY_COLS.concat(DEDUPE_COLS), ALIASES);
+  const seen = new Set(), wanted = labels.map(l => { if(!l || seen.has(l) || !(SURVEY_COLS.includes(l) || DEDUPE_COLS.includes(l) || isDateLike(l) || isAddressLike(l))) return false; seen.add(l); return true; });
   const arrs = parseCsv(text.slice(nl + 1), wanted);
   const idx = []; labels.forEach((l, c) => { if(wanted[c]) idx.push([l, c]); });
   const rows = new Array(arrs.length);
@@ -405,6 +408,31 @@ function parseDate(s, order){
   return dt;
 }
 
+
+// ----------------------------------------------------------------------------- cleaning (never counts a visit twice)
+// A survey row is one visit. Two kinds of rows must not be counted:
+//  * completely empty rows (no date, no answer, no city, no software, no name) - they come from blank lines in the sheet
+//  * exact repeats: a row identical to an earlier one in every identifying column (same restaurant id, surveyor, timestamp and answers).
+//    This is what a block of rows pasted or imported twice looks like. The FIRST copy is kept.
+// A restaurant visited again on another day is NOT a repeat (its timestamp differs) and is kept.
+const SURVEY_IDENTITY = ['RID/Zomato ID', 'Employee ID', 'Date', 'Res Available', 'Zomato Live', 'Swiggy Live', 'Ex Software', 'Region', 'Res Name'];
+function cleanSurveyRows(rows){
+  const seen = new Map(), kept = [];
+  const blankCols = ['Date', 'Res Available', 'Region', 'Ex Software', 'Res Name'];
+  const info = { read: rows.length, blank: 0, repeats: 0, blankRows: [], repeatRows: [] };
+  for(let i = 0; i < rows.length; i++){
+    const r = rows[i], row = r.__row || (i + 2);
+    if(blankCols.every(c => String(r[c] == null ? '' : r[c]).trim() === '')){ info.blank++; if(info.blankRows.length < 8) info.blankRows.push(row); continue; }
+    const key = SURVEY_IDENTITY.map(c => String(r[c] == null ? '' : r[c]).trim().toLowerCase()).join('\u0001');
+    const first = seen.get(key);
+    if(first !== undefined){ info.repeats++; if(info.repeatRows.length < 8) info.repeatRows.push([row, first]); continue; }
+    seen.set(key, row);
+    kept.push(r);
+  }
+  info.kept = kept.length;
+  return { rows: kept, info };
+}
+
 // ----------------------------------------------------------------------------- packing
 function dictionary(){
   const map = new Map(), arr = [];
@@ -425,8 +453,9 @@ function detectCompany(name){
   return null;
 }
 
-function buildSnapshot(surveyRows, restRows, company, sheetLabels, opts){
+function buildSnapshot(surveyRowsRaw, restRows, company, sheetLabels, opts){
   opts = opts || {};
+  const cleaned = cleanSurveyRows(surveyRowsRaw), surveyRows = cleaned.rows;
   const needle = (company || 'ALL').toString().trim();
   const filtering = needle.toUpperCase() !== 'ALL';
   const keepRow = r => !filtering || (r['Employee Name'] || '').toString().toLowerCase().indexOf(needle.toLowerCase()) !== -1;
@@ -498,8 +527,13 @@ function buildSnapshot(surveyRows, restRows, company, sheetLabels, opts){
     return found.has(c);
   });
 
+  const dropped = cleaned.info.blank + cleaned.info.repeats;
+  const rowNoList = survey.map((r, i) => r.__row || (i + 2));
+  const rowNos = (dropped || filtering) ? pack(rowNoList, rowNoList.reduce((a, b) => Math.max(a, b), 0)) : null;
   const body = {
     n: survey.length,
+    cleaning: { rowsInSheet: cleaned.info.read, blankIgnored: cleaned.info.blank, repeatsIgnored: cleaned.info.repeats, blankExamples: cleaned.info.blankRows, repeatExamples: cleaned.info.repeatRows },
+    rowNos,                                      // sheet row number of each kept row - only sent when some rows were ignored
     dateOrder: order,
     dict: Object.fromEntries(Object.keys(D).map(k => [k, D[k].arr])),
     w: Object.fromEntries(Object.keys(D).map(k => [k, packed[k].w])),
@@ -544,13 +578,17 @@ async function loadSnapshot(company, opts){
     snap.payload.timing = { surveyMs: s._ms, totalMs: Date.now() - t0 };
     // what was read from where (shown in the dashboard's "Data service details")
     snap.payload.sources = {
-      survey: { tab: s.tab || null, id: s.gid || null, via: s.kind, rows: s.rows.length },
+      survey: { tab: s.tab || null, id: s.gid || null, via: s.kind, rows: s.rows.length, kept: snap.payload.n },
       restaurant: r.failed ? { failed: true } : { tab: r.tab || null, id: r.gid || null, rows: r.rows.length },
     };
     const warnings = [];
     if(r.failed) warnings.push('The restaurant-leads tab (“New Restaurant”) could not be read, so New Leads show as 0. ' + (r.error || ''));
     const miss = missingOf(s.labels, SURVEY_REQUIRED);
     snap.payload.missingColumns = miss;
+    const cl = snap.payload.cleaning;
+    if(cl && cl.repeatsIgnored) warnings.push(cl.repeatsIgnored.toLocaleString('en-IN') + ' rows in the “Survey Data” tab are exact copies of an earlier row (same restaurant id, surveyor, date and time, and answers), so they were NOT counted again. Example sheet rows: ' + cl.repeatExamples.slice(0, 3).map(x => x[0] + ' repeats row ' + x[1]).join('; ') + '. Delete the repeated rows in the sheet to clear this notice.');
+    if(cl && cl.blankIgnored) warnings.push(cl.blankIgnored.toLocaleString('en-IN') + ' completely empty rows in the “Survey Data” tab were ignored (for example sheet rows ' + cl.blankExamples.slice(0, 4).join(', ') + ').');
+    if(!s.labels.includes('RID/Zomato ID')) warnings.push('The survey tab has no “RID/Zomato ID” column, so repeated rows are recognised only by date, surveyor and answers.');
     if(miss.length) warnings.push('The survey tab has no column named ' + miss.map(c => '“' + c + '”').join(', ') + ', so numbers that depend on it will be missing or zero.');
     snap.payload.warnings = warnings;
     snap.attempts = { survey: sAttempts, restaurant: rAttempts }; snap.tabs = tabInfo.tabs; snap.tabsNote = tabInfo.note;
@@ -574,7 +612,7 @@ async function handler(req, res){
       try{
         const snap = await loadSnapshot(company, { fresh: true });
         Object.assign(out, { ok: true, rows: snap.payload.n, readAs: snap.payload.readAs, sources: snap.payload.sources, warnings: snap.payload.warnings,
-          missingColumns: snap.payload.missingColumns, timing: snap.payload.timing, dateSources: snap.payload.dateSources, dateUnresolved: snap.payload.dateUnresolved,
+          missingColumns: snap.payload.missingColumns, cleaning: snap.payload.cleaning, timing: snap.payload.timing, dateSources: snap.payload.dateSources, dateUnresolved: snap.payload.dateUnresolved,
           attempts: snap.attempts, tabsFound: snap.tabs, tabListNote: snap.tabsNote || '' });
       }catch(e){ Object.assign(out, { error: e.message, attempts: e.attempts || null, tabsFound: e.tabs || null, tabListNote: e.tabsNote || '' }); }
       res.setHeader('Cache-Control', 'no-store');
