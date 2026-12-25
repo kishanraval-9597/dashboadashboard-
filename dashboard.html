@@ -2147,6 +2147,7 @@ function progressTier(p){
 
 const CITY_ICON = `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2C8 2 5 5.5 5 9.5c0 5.5 7 12.5 7 12.5s7-7 7-12.5C19 5.5 16 2 12 2z"/><circle cx="12" cy="9.5" r="2.5"/></svg>`;
 
+let OVER_TARGET_MSGS = [];   // cities whose completed count is higher than their total outlets
 let ACTIVE_CITY = null; // city card last clicked, kept highlighted across refreshes
 function renderOutletMatrix(survey, rest){
   const { byCity: data, grand } = computeOutletMatrix(survey, rest);
@@ -2155,9 +2156,11 @@ function renderOutletMatrix(survey, rest){
 
   let totalOutletsSum = 0;
   CITY_ORDER.forEach(c => { totalOutletsSum += TOTAL_OUTLETS[c] || 0; });
+  OVER_TARGET_MSGS = CITY_ORDER.filter(c => data[c].visited > (TOTAL_OUTLETS[c] || 0))
+    .map(c => `${c}: ${fmt(data[c].visited)} surveys are in the sheet but the city total is only ${fmt(TOTAL_OUTLETS[c] || 0)} outlets. Completed is shown as 100% and pending as 0 — please check the Survey Data tab for repeated rows or the city total.`);
 
   function cardHTML(city, totalOut, visited, available, notAvailable, isTotal){
-    const visitedPct = pct(visited, totalOut||1);
+    const visitedPct = Math.min(100, pct(visited, totalOut||1));   // never above 100%
     const availPct = pct(available, visited||1);
     const notAvailPct = pct(notAvailable, visited||1);
     const pending = Math.max(totalOut - visited, 0);
@@ -3339,7 +3342,7 @@ function buildKpis(survey, rest){
   // Same shape as the Outlet Matrix "Total" card (outlet-total-card), but
   // standalone up top: Total outlets in the center, Completed vs Pending
   // below it, then Completed broken into Available vs Not Available.
-  const visitedPct = pct(totalSurvey, totalOutletsSum || 1);
+  const visitedPct = Math.min(100, pct(totalSurvey, totalOutletsSum || 1));   // never above 100%
   const pendingPct = pct(remaining, totalOutletsSum || 1);
   const availPct = pct(availYes, totalSurvey || 1);
   const notAvailPct = pct(availNo, totalSurvey || 1);
@@ -4371,7 +4374,8 @@ const _tick = () => new Promise(r => setTimeout(r, 0));
 function renderWarnings(list){
   const el = document.getElementById('dataWarn');
   if(!el) return;
-  if(!list || !list.length){ el.style.display = 'none'; el.innerHTML = ''; return; }
+  list = (list || []).concat(OVER_TARGET_MSGS || []);
+  if(!list.length){ el.style.display = 'none'; el.innerHTML = ''; return; }
   el.style.display = 'block';
   el.innerHTML = list.map(w => `<div>⚠ ${esc(w)}</div>`).join('');
 }
